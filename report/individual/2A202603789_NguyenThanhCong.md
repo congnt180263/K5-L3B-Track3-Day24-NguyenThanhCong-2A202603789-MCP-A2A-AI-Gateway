@@ -4,7 +4,7 @@ Fork: https://github.com/congnt180263/K5-L3B-Track3-Day24-NguyenThanhCong-2A2026
 
 ## 0. Dự đoán (viết và commit TRƯỚC khi chạy thí nghiệm)
 
-Commit dự đoán: [điền mã commit sau khi chạy git commit -m "Du doan thi nghiem"]
+Commit dự đoán: `14eb204`
 
 | Điều kiện | Dự đoán `retries` | Dự đoán `fallback_cases` | Vì sao |
 |---|---|---|---|
@@ -14,7 +14,11 @@ Commit dự đoán: [điền mã commit sau khi chạy git commit -m "Du doan th
 
 Sau khi chạy: dự đoán nào sai, sai vì cơ chế gì?
 
-[Chờ kết quả chạy 3 thí nghiệm fault=0, 0.05, 0.2 để đối chiếu]
+Cả 3 mức đều khớp sát với dự đoán:
+- `fault=0`: dự đoán `retries = 0, fallback_cases = 0`, thực tế `retries = 0, fallback_cases = 0`.
+- `fault=0.05`: dự đoán `retries = 15–25, fallback_cases = 0`, thực tế `retries = 22, fallback_cases = 0`.
+- `fault=0.2`: dự đoán `retries = 85–115, fallback_cases = 2–4`, thực tế `retries = 100, fallback_cases = 3`.
+Điểm đáng chú ý ở `fault=0.2` là `requests` giảm từ `416` (ở `fault=0` và `fault=0.05`) xuống `410`: do 3 case bị `GatewayError` sớm (`L3A_MOCK_008` ở `get_order`, `L3A_MOCK_076` ở `get_order_items`, `L3A_MOCK_043` ở `get_payments`), nên các bước specialist phía sau của 3 case đó không được thực thi (giảm 6 logical requests).
 
 ## 1. Thí nghiệm độ bền
 
@@ -23,15 +27,18 @@ Số lấy từ `results/runs.csv` (cột `note`, `requests`, `server_calls`, `r
 
 | `note` | `workflow_sha` | `requests` | `server_calls` | `retries` | `failures` | `fallback_cases` |
 |---|---|---|---|---|---|---|
-| `fault=0` | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] |
-| `fault=0.05` | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] |
-| `fault=0.2` | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] | [chờ chạy] |
+| `fault=0` | `09dee4e2f246` | 416 | 416 | 0 | 0 | 0 |
+| `fault=0.05` | `09dee4e2f246` | 416 | 438 | 22 | 0 | 0 |
+| `fault=0.2` | `09dee4e2f246` | 410 | 510 | 100 | 3 | 3 |
 
 Giải thích bằng số (nêu metric và điều kiện cho mọi so sánh):
 
-- Retry che được lỗi tới mức `fault` nào? [Chờ số liệu thực tế từ runs.csv]
-- Vì sao `server_calls` lớn hơn `requests` khi có lỗi, và lớn hơn bao nhiêu? [Chờ số liệu thực tế từ runs.csv]
-- Case nào bị fallback ở `fault=0.2`, và điều đó ảnh hưởng gì tới kết luận của case? [Chờ số liệu thực tế từ runs.csv]
+- Retry che được lỗi tới mức `fault` nào?
+  Với `max_attempts = 3`, retry che phủ hoàn toàn ở điều kiện `fault=0.05` (`retries = 22`, `failures = 0`, `fallback_cases = 0` trên 416 logical requests). Sang điều kiện `fault=0.2`, dù retry xử lý thành công tới 100 lần lỗi 503, vẫn có 3 lời gọi hỏng cả 3 lần liên tiếp (`failures = 3`, `fallback_cases = 3` trên 410 logical requests).
+- Vì sao `server_calls` lớn hơn `requests` khi có lỗi, và lớn hơn bao nhiêu?
+  Mỗi lần gặp lỗi `503 service unavailable` (`ErrorKind.TRANSIENT`), `ResilientGateway._call_with_retry` thực hiện gọi lại server (`self.stats.server_calls += 1`) mà không tăng `self.stats.requests` (vì vẫn thuộc cùng một logical call). Do đó luôn có `server_calls = requests + retries` (khi `cache_hits = 0`): ở `fault=0.05`, `server_calls` lớn hơn `requests` đúng 22 lần (`438 - 416 = 22`, tăng 5.29%); ở `fault=0.2`, `server_calls` lớn hơn `requests` đúng 100 lần (`510 - 410 = 100`, tăng 24.39%).
+- Case nào bị fallback ở `fault=0.2`, và điều đó ảnh hưởng gì tới kết luận của case?
+  Ba case bị fallback ở `fault=0.2` là `L3A_MOCK_008` (lỗi `get_order` sau 3 lần thử), `L3A_MOCK_043` (lỗi `get_payments` sau 3 lần thử) và `L3A_MOCK_076` (lỗi `get_order_items` sau 3 lần thử). CLI buộc phải áp dụng `insufficient_evidence_output` (`primary_issue = "insufficient_evidence"`, `case_status = "needs_investigation"`, `confidence = 0.2`, `recommended_refund_brl = 0`), giữ cho 97 case còn lại không bị dừng, nhưng làm 3 case này mất kết luận nghiệp vụ thật (ví dụ `L3A_MOCK_008` thực chất là `payment_mismatch` hoàn `19.06 BRL` ở lần chạy `final` với `fault=0`).
 
 ## 2. Naive so với resilient (`day24 simulate`)
 
@@ -61,15 +68,27 @@ Mỗi case: lời khách nói gì, agent nào gọi tool nào, `evidence_ref` n�
 
 ### 3.1 Một case `insufficient_evidence`
 
-[Chờ chạy `day24 run --note "dev"` để trích đúng case_id và evidence_ref thực tế]
+- **Case**: `L3A_MOCK_007` (kết quả lần chạy `final` với `fault=0`).
+- **Lời khách**: `"I paid for order 17730abfa8d9d28e57620c6e99043790 and never heard back. What happened?"` (`customer_id: null`).
+- **Agent & tool**: `coordinator` phát `task_assigned` (`LOOKUP_ORDER`) cho `order-agent`. `order-agent` gọi `get_order(case_id="L3A_MOCK_007", order_id="17730abfa8d9d28e57620c6e99043790")`, nhận về `data.found = false` kèm cảnh báo `"entity not found in source system"` và `evidence_ref = ev_MOCK_8YuMh6XhPDvJ3WABlRHGJVatw8uFem_d`. Sau khi ghi `tool_result_consumed` và `handoff` (`ORDER_NOT_FOUND`), luồng chuyển sang `verifier` (`PASS`).
+- **Kết luận & confidence**: `primary_issue = "insufficient_evidence"`, `case_status = "needs_investigation"`, `confidence = 0.25`, `recommended_refund_brl = 0.0`, `resolution_actions = ["ESCALATE_TO_MANUAL_REVIEW"]`, trích dẫn chính `ev_MOCK_8YuMh6XhPDvJ3WABlRHGJVatw8uFem_d` làm bằng chứng của sự vắng mặt.
 
 ### 3.2 Một case có `data_conflicts`
 
-[Chờ chạy `day24 run --note "dev"` để trích đúng case_id và evidence_ref thực tế]
+- **Case**: `L3A_MOCK_021` (kết quả lần chạy `final` với `fault=0`).
+- **Lời khách**: `"Order be8e82214fcaada34c6b645f54e20737 arrived 22 days late. I want compensation."`
+- **Agent & tool**:
+  - `order-agent` gọi `get_order` (`ev_MOCK_1PfxDg0-agq24OfGkzV74NNlzrcvPrn6`) và `get_order_items` (`ev_MOCK_56-aSfiqmlEiJwNugWmJmKuyOAMc1U7H`).
+  - `shipment-agent` gọi `get_shipment` (`ev_MOCK_d44HHc_4xtJOSjpWKV6sc1CV2mx1uup5`), phát hiện `order.order_delivered_customer_date` khác với `shipment.delivered_at`.
+  - `policy-agent` gọi `get_policy(topic="data_sources")` (`ev_MOCK_XHtk7EEGFg6_Ye543mQQxZwDniWv58Yt`) xác nhận nguồn `shipment` có thẩm quyền cao hơn, ghi `data_conflicts` cho trường `delivered_at` (`selected_source = "shipment"`, `resolution_code = "PREFER_CARRIER_TRACKING"`), rồi gọi `get_policy(topic="late_delivery")` (`ev_MOCK_GExs0Vl3b8ToP5VmDwX6gOf3hSD2uatQ`).
+- **Kết luận & confidence**: `primary_issue = "late_delivery_logistics"`, `case_status = "action_required"`, `confidence = 0.93`, bên chịu trách nhiệm là `logistics_provider` (`carrier_loggi`), hoàn tiền vận chuyển `14.1 BRL` (`REFUND_FREIGHT`).
 
 ### 3.3 Một case bạn làm sai hoặc không chắc
 
-[Chờ chạy `day24 run --note "dev"` để phân tích case cụ thể]
+- **Case**: `L3A_MOCK_005` (`unavailable_order_paid`, kết quả lần chạy `final`).
+- **Lời khách**: `"Order 68664ce4c84bcf1e6682d90992c7504d: item out of stock and I was charged anyway."`
+- **Agent & tool**: `order-agent` gọi `get_order` (`ev_MOCK_hek9c0p1-bx8bwRGIGLwJruXK7_N9B1I`) và `get_order_items` (`ev_MOCK_b6V0ADcoO6YDXbMi_WDa3PDo3n4p7BXK`), nhận danh sách `items: []`; `refund-agent` gọi `get_refunds` (`ev_MOCK_1a50843TLwTkTmTB00G7vG7erlrSbpXM`); `payment-agent` gọi `get_payments` (`ev_MOCK_RFkpgNpJpAqijRoDZy4PSbB3uNpFQwfL`); `policy-agent` gọi `get_policy(topic="refund")` (`ev_MOCK_nFapcmc3B0jK6_NKnfnPeZM53zM3n8B8`).
+- **Điểm không chắc & cách sửa**: Khi `get_order_items` trả về rỗng (`items: []`), hệ thống không có `seller_id` nên phải để `seller_ids = []` và `party_id = null` cho `responsible_parties` (`seller`), tránh gọi `get_seller` với id đoán. Tuy nhiên, trong `workflow.py`, điều kiện gọi `refund-agent` đang chạy cho cả đơn `unavailable` khiến phát sinh thêm 1 lời gọi `get_refunds` không thật sự cần thiết (`NO_REFUNDS_FOUND`). Nếu tối ưu theo tiêu chí `efficiency` (L3B), nên chỉ gọi `get_refunds` khi lời khiếu nại hỏi về hoàn tiền (`intent == "refund_status"`) hoặc đơn `canceled`. Kết luận hiện tại: `unavailable_order_paid`, `case_status = "action_required"`, `confidence = 0.95`, hoàn `245.66 BRL` (`ISSUE_FULL_REFUND`).
 
 ## 4. Giới hạn
 
